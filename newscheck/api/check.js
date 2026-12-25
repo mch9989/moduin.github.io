@@ -212,7 +212,7 @@ function buildPrompt(a, related) {
     "{",
     '  "title": "기사 제목(모르면 본문으로 추정)",',
     '  "summary": "기사 내용 2~3문장 요약",',
-    '  "score": 0~100 사이 정수 (높을수록 믿을 만함),',
+    '  "score": 내용 신뢰도. 0~100 정수 (높을수록 믿을 만함. 표현이 자극적이라는 이유만으로 깎지 마),',
     '  "verdict": "신뢰 가능" 또는 "주의 필요" 또는 "가짜뉴스 의심" 중 하나,',
     '  "reason": "이렇게 판단한 핵심 이유 2~3문장",',
     '  "checks": [',
@@ -220,12 +220,22 @@ function buildPrompt(a, related) {
     '    {"name": "제목과 본문의 일치", "result": "...", "detail": "..."},',
     '    {"name": "사실과 의견의 구분", "result": "...", "detail": "..."},',
     '    {"name": "근거·인용의 구체성", "result": "...", "detail": "..."},',
-    '    {"name": "자극적·감정적 표현", "result": "...", "detail": "..."},',
     '    {"name": "다른 보도와의 교차 확인", "result": "...", "detail": "..."}',
     "  ],",
     '  "evidence": [ {"claim": "기사 속 주요 주장", "status": "사실로 확인|사실과 다름|확인 필요", "finding": "확인한 내용"} ],',
+    '  "sensational": {',
+    '    "score": 자극성. 0~100 정수 (높을수록 자극적. 내용이 사실인지와는 별개),',
+    '    "expressions": [ {"text": "기사에 있는 표현을 글자 그대로", "where": "제목|본문", "reason": "왜 자극적인지"} ],',
+    '    "titleEffect": "제목이 자극적이라면 독자에게 어떤 효과를 주려는 것으로 보이는지 (추정임을 알 수 있게 써). 아니면 빈 글자",',
+    '    "plainTitle": "제목이 자극적이라면 본문에 있는 사실만으로 다시 쓴 제목. 아니면 빈 글자"',
+    '  },',
     '  "tips": ["독자가 직접 더 확인해 볼 방법 2~3개"]',
     "}",
+    "",
+    "[자극성 기준]",
+    "1. 감정 과장 단어: '충격', '경악'처럼 사실 정보 없이 놀람, 분노, 공포를 부추기는 말인가?",
+    "단어만 보지 말고 문장 속 쓰임을 봐. '지진 충격으로 건물이 흔들렸다'처럼 사실을 설명하는 말은 자극적 표현이 아니야.",
+    "기사에 없는 표현을 지어내지 마. 제목이 (없음)이면 titleEffect와 plainTitle은 빈 글자로 둬.",
     "",
     "[기사 정보]",
     "주소: " + a.url,
@@ -291,7 +301,7 @@ async function askGemini(article, related, apiKey) {
       lastError = "AI의 답을 읽지 못했어요. 다시 한 번 눌러 주세요.";
       continue;
     }
-    return { result: normalize(result), model };
+    return { result: normalize(result, article), model };
   }
   return { error: lastError, status: lastStatus };
 }
@@ -352,7 +362,24 @@ function parseJson(text) {
   }
 }
 
-function normalize(r) {
+// 자극성 결과 정리. AI가 지어낸 표현은 기사 원문과 비교해서 버린다
+function normalizeSensational(s, article) {
+  s = s && typeof s === "object" ? s : {};
+  const squash = (t) => String(t || "").replace(/\s+/g, "");
+  const original = squash(article.title + article.text);
+  const n = parseInt(s.score, 10);
+  return {
+    score: isNaN(n) ? null : Math.max(0, Math.min(100, n)),
+    expressions: (Array.isArray(s.expressions) ? s.expressions : [])
+      .filter((e) => e && squash(e.text) && original.includes(squash(e.text)))
+      .slice(0, 10)
+      .map((e) => ({ text: String(e.text), where: String(e.where || ""), reason: String(e.reason || "") })),
+    titleEffect: article.title ? String(s.titleEffect || "") : "",
+    plainTitle: article.title ? String(s.plainTitle || "") : "",
+  };
+}
+
+function normalize(r, article) {
   let score = parseInt(r.score, 10);
   if (isNaN(score)) score = 50;
   score = Math.max(0, Math.min(100, score));
@@ -368,6 +395,7 @@ function normalize(r) {
     reason: String(r.reason || ""),
     checks: Array.isArray(r.checks) ? r.checks.slice(0, 8) : [],
     evidence: Array.isArray(r.evidence) ? r.evidence.slice(0, 8) : [],
+    sensational: normalizeSensational(r.sensational, article),
     tips: Array.isArray(r.tips) ? r.tips.slice(0, 5) : [],
   };
 }
